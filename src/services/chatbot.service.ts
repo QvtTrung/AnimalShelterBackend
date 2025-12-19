@@ -1,12 +1,24 @@
-import { geminiModel, geminiVisionModel } from '../config/gemini';
+import { geminiModel } from '../config/gemini';
 import { publicDirectus } from '../config/directus';
 import { readItems } from '@directus/sdk';
 import { logger } from '../utils/logger';
+import axios from 'axios';
 
 interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
   timestamp: Date;
+}
+
+interface RAGResponse {
+  answer: string;
+  knowledge_base_used: number;
+  retrieved_contexts?: Array<{
+    id: number;
+    similarity: number;
+    category: string;
+    question: string;
+  }>;
 }
 
 interface PetSearchCriteria {
@@ -17,6 +29,57 @@ interface PetSearchCriteria {
 }
 
 class ChatbotService {
+  private ragServerUrl: string;
+  private ragEnabled: boolean;
+
+  constructor() {
+    this.ragServerUrl = process.env.RAG_SERVER_URL || 'http://localhost:8000';
+    this.ragEnabled = process.env.ENABLE_RAG === 'true';
+  }
+
+  /**
+   * Check if RAG server is available
+   */
+  private async isRAGAvailable(): Promise<boolean> {
+    if (!this.ragEnabled) {
+      return false;
+    }
+
+    try {
+      const response = await axios.get(`${this.ragServerUrl}/status`, { timeout: 2000 });
+      return response.status === 200 && response.data.index_size > 0;
+    } catch (error) {
+      logger.warn('RAG server not available, falling back to direct Gemini');
+      return false;
+    }
+  }
+
+  /**
+   * Query RAG system for knowledge-based answers
+   */
+  private async queryRAG(query: string, k: number = 3): Promise<string | null> {
+    try {
+      const response = await axios.post<RAGResponse>(
+        `${this.ragServerUrl}/rag`,
+        { query, k },
+        { timeout: 30000 }
+      );
+
+      if (response.status === 200 && response.data.answer) {
+        logger.info(`RAG answered query using ${response.data.knowledge_base_used} knowledge items`);
+        return response.data.answer;
+      }
+      return null;
+    } catch (error: any) {
+      if (error.code === 'ECONNABORTED' || error.message?.includes('timeout')) {
+        logger.warn('RAG query timeout - model may be loading for first time');
+      } else {
+        logger.error('Error querying RAG system:', error);
+      }
+      return null;
+    }
+  }
+
   /**
    * Handle Gemini API errors with user-friendly messages
    */
@@ -38,8 +101,7 @@ class ChatbotService {
    */
   async processMessage(
     message: string,
-    conversationHistory: ChatMessage[] = [],
-    imageData?: { mimeType: string; data: string }
+    conversationHistory: ChatMessage[] = []
   ): Promise<string> {
     try {
       // Determine the intent of the message
@@ -47,11 +109,32 @@ class ChatbotService {
 
       let response: string;
 
-      if (intent === 'pet_search') {
+      // Try RAG for knowledge queries first
+      if (intent === 'knowledge_query') {
+        const ragAvailable = await this.isRAGAvailable();
+        if (ragAvailable) {
+          const ragResponse = await this.queryRAG(message);
+          if (ragResponse) {
+            logger.info('Using RAG response for knowledge query');
+            return ragResponse;
+          }
+        }
+        // Fall back to general query if RAG fails (not rescue guidance)
+        response = await this.handleGeneralQuery(message, conversationHistory);
+      } else if (intent === 'pet_search') {
         response = await this.handlePetSearch(message, conversationHistory);
-      } else if (intent === 'rescue_help' || imageData) {
-        response = await this.handleRescueGuidance(message, imageData, conversationHistory);
+      } else if (intent === 'rescue_help') {
+        response = await this.handleRescueGuidance(message, conversationHistory);
       } else {
+        // For general queries, try RAG first, then fall back
+        const ragAvailable = await this.isRAGAvailable();
+        if (ragAvailable) {
+          const ragResponse = await this.queryRAG(message);
+          if (ragResponse) {
+            logger.info('Using RAG response for general query');
+            return ragResponse;
+          }
+        }
         response = await this.handleGeneralQuery(message, conversationHistory);
       }
 
@@ -65,28 +148,40 @@ class ChatbotService {
   /**
    * Detect the intent of the user's message
    */
-  private async detectIntent(message: string): Promise<'pet_search' | 'rescue_help' | 'general'> {
+  private async detectIntent(message: string): Promise<'pet_search' | 'rescue_help' | 'knowledge_query' | 'general'> {
     const lowerMessage = message.toLowerCase();
 
     // Keywords for pet search (English and Vietnamese)
     const petSearchKeywords = [
-      'adopt', 'adoption', 'pet', 'dog', 'cat', 'animal', 'looking for', 'find', 'search', 'available', 'breed',
-      'nhận nuôi', 'nuôi', 'thú cưng', 'chó', 'mèo', 'động vật', 'tìm', 'tìm kiếm', 'có sẵn', 'giống',
+      'adopt', 'adoption', 'looking for', 'find pet', 'available pets', 'which pet',
+      'nhận nuôi', 'tìm kiếm thú cưng', 'có sẵn', 'thú cưng nào', 'bé nào',
     ];
 
-    // Keywords for rescue help (English and Vietnamese)
+    // Keywords for rescue help (English and Vietnamese) - Image-based or immediate action
     const rescueHelpKeywords = [
-      'rescue', 'injured', 'hurt', 'help', 'first aid', 'emergency', 'save', 'found', 'stray', 'calm', 'scared', 'aggressive',
-      'cứu', 'cứu hộ', 'bị thương', 'đau', 'giúp', 'sơ cứu', 'khẩn cấp', 'cấp cứu', 'bị lạc', 'hoang', 'sợ hãi', 'hung dữ',
+      'injured animal', 'found animal', 'emergency', 'help animal now', 'what to do now',
+      'động vật bị thương', 'tìm thấy động vật', 'khẩn cấp', 'giúp động vật', 'phải làm gì ngay',
+    ];
+
+    // Keywords for knowledge queries - How-to, procedures, general questions (NOT about adoption/finding pets)
+    const knowledgeKeywords = [
+      'how to', 'what is', 'procedure', 'process', 'signs of', 'how can', 'first aid', 'care for', 'prepare', 'difference between',
+      'làm thế nào', 'là gì', 'dấu hiệu', 'làm sao', 'sơ cứu', 'chuẩn bị', 'khác biệt', 'cách', 'phân biệt',
+      // Exclude adoption-related "quy trình" - let pet_search handle it
     ];
 
     const hasPetKeywords = petSearchKeywords.some((keyword) => lowerMessage.includes(keyword));
     const hasRescueKeywords = rescueHelpKeywords.some((keyword) => lowerMessage.includes(keyword));
+    const hasKnowledgeKeywords = knowledgeKeywords.some((keyword) => lowerMessage.includes(keyword));
 
-    if (hasRescueKeywords) {
-      return 'rescue_help';
-    } else if (hasPetKeywords) {
+    // Priority: pet_search > rescue_help > knowledge_query > general
+    // Changed to prioritize pet search over knowledge queries
+    if (hasPetKeywords) {
       return 'pet_search';
+    } else if (hasRescueKeywords) {
+      return 'rescue_help';
+    } else if (hasKnowledgeKeywords) {
+      return 'knowledge_query';
     } else {
       return 'general';
     }
@@ -212,44 +307,14 @@ Tránh: Quá hào hứng, ngôn ngữ trang trọng, giọng điệu bán hàng.
    */
   private async handleRescueGuidance(
     message: string,
-    imageData?: { mimeType: string; data: string },
     _history?: ChatMessage[]
   ): Promise<string> {
     try {
-      let analysisContext = '';
-
-      // If image is provided, analyze it first
-      if (imageData) {
-        const imageAnalysisPrompt = `
-Bạn là trợ lý chuyên môn thú y. Phân tích hình ảnh động vật này và cung cấp:
-1. Nhận diện loài (nếu nhìn thấy được)
-2. Tình trạng quan sát được (vết thương, dấu hiệu đau đớn, ngôn ngữ cơ thể)
-3. Mức độ khẩn cấp (thấp, trung bình, cao, nguy kịch)
-4. Các vấn đề sức khỏe có thể nhìn thấy
-
-Hãy cụ thể nhưng ngắn gọn. Nếu không thể nhìn rõ điều gì, hãy nói rõ.
-`;
-
-        const imageParts = [
-          { text: imageAnalysisPrompt },
-          {
-            inlineData: {
-              mimeType: imageData.mimeType,
-              data: imageData.data,
-            },
-          },
-        ];
-
-        const imageResult = await geminiVisionModel.generateContent(imageParts);
-        analysisContext = imageResult.response.text();
-      }
-
       // Generate rescue guidance
       const guidancePrompt = `
 Bạn là người hướng dẫn cứu hộ động vật chu đáo, đang giúp đỡ ai đó cần hỗ trợ.
 
 Tình huống: "${message}"
-${analysisContext ? `\nNhững gì mình nhìn thấy: ${analysisContext}` : ''}
 
 Cung cấp hướng dẫn NGẮN GỌN, chu đáo bằng TIẾNG VIỆT (tối đa 180 từ):
 
