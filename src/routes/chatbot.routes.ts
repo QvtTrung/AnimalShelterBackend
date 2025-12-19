@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { processChatMessage, getConversationStarters, analyzeImage } from '../controllers/chatbot.controller';
+import { processChatMessage, getConversationStarters } from '../controllers/chatbot.controller';
 
 const router = Router();
 
@@ -14,11 +14,5 @@ router.post('/message', processChatMessage);
  * Get conversation starter suggestions
  */
 router.get('/starters', getConversationStarters);
-
-/**
- * POST /api/chatbot/analyze-image
- * Analyze an image for rescue assistance
- */
-router.post('/analyze-image', analyzeImage);
 
 export default router;
