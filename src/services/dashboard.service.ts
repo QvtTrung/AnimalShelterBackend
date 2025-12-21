@@ -485,7 +485,7 @@ export class DashboardService extends BaseService<any> {
         readItems('adoptions', {
           limit,
           sort: ['-date_created'],
-          fields: ['id', 'status', 'date_created', 'pet_id'],
+          fields: ['id', 'status', 'date_created', 'pet_id', { pet_id: ['id', 'name'] }],
         })
       );
 
