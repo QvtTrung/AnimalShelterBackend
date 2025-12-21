@@ -352,7 +352,7 @@ export class NotificationService extends BaseService<DirectusNotification> {
       const statusMessages: Record<string, string> = {
         pending: 'Your adoption request is being reviewed by our team.',
         confirming: 'Please check your email to confirm your adoption request.',
-        confirmed: 'Great news! Your adoption has been confirmed. We will contact you soon to schedule a meeting.',
+        confirmed: `Great news! Your adoption has been confirmed. Please visit our shelter during working hours (8:00 AM - 5:00 PM, Monday to Saturday) to complete the adoption process and bring ${pet.name} home. Please bring a valid ID and any required documents.`,
         completed: `Congratulations! You have successfully adopted ${pet.name}. Thank you for giving a pet a loving home!`,
         cancelled: 'Your adoption request has been cancelled.',
       };
