@@ -119,12 +119,10 @@ class ChatbotService {
             return ragResponse;
           }
         }
-        // Fall back to general query if RAG fails (not rescue guidance)
+        // Fall back to general query if RAG fails
         response = await this.handleGeneralQuery(message, conversationHistory);
       } else if (intent === 'pet_search') {
         response = await this.handlePetSearch(message, conversationHistory);
-      } else if (intent === 'rescue_help') {
-        response = await this.handleRescueGuidance(message, conversationHistory);
       } else {
         // For general queries, try RAG first, then fall back
         const ragAvailable = await this.isRAGAvailable();
@@ -148,7 +146,7 @@ class ChatbotService {
   /**
    * Detect the intent of the user's message
    */
-  private async detectIntent(message: string): Promise<'pet_search' | 'rescue_help' | 'knowledge_query' | 'general'> {
+  private async detectIntent(message: string): Promise<'pet_search' | 'knowledge_query' | 'general'> {
     const lowerMessage = message.toLowerCase();
 
     // Keywords for pet search (English and Vietnamese)
@@ -157,29 +155,26 @@ class ChatbotService {
       'nhận nuôi', 'tìm kiếm thú cưng', 'có sẵn', 'thú cưng nào', 'bé nào',
     ];
 
-    // Keywords for rescue help (English and Vietnamese) - Image-based or immediate action
-    const rescueHelpKeywords = [
-      'injured animal', 'found animal', 'emergency', 'help animal now', 'what to do now',
-      'động vật bị thương', 'tìm thấy động vật', 'khẩn cấp', 'giúp động vật', 'phải làm gì ngay',
-    ];
-
-    // Keywords for knowledge queries - How-to, procedures, general questions (NOT about adoption/finding pets)
+    // Keywords for knowledge queries - How-to, procedures, emergency, rescue, animal care
+    // Merged rescue_help keywords into knowledge_query since RAG has comprehensive emergency content
     const knowledgeKeywords = [
-      'how to', 'what is', 'procedure', 'process', 'signs of', 'how can', 'first aid', 'care for', 'prepare', 'difference between',
-      'làm thế nào', 'là gì', 'dấu hiệu', 'làm sao', 'sơ cứu', 'chuẩn bị', 'khác biệt', 'cách', 'phân biệt',
-      // Exclude adoption-related "quy trình" - let pet_search handle it
+      // How-to and procedures
+      'how to', 'what is', 'procedure', 'process', 'signs of', 'how can', 'prepare', 'difference between',
+      'làm thế nào', 'là gì', 'dấu hiệu', 'làm sao', 'chuẩn bị', 'khác biệt', 'cách', 'phân biệt',
+      // Emergency and rescue (merged from rescue_help)
+      'injured animal', 'found animal', 'emergency', 'help animal', 'first aid', 'care for',
+      'động vật bị thương', 'tìm thấy động vật', 'khẩn cấp', 'giúp động vật', 'phải làm gì', 'sơ cứu',
+      'cấp cứu', 'bị thương', 'nguy hiểm', 'cứu hộ',
+      // Website features
+      'báo cáo', 'report', 'dashboard', 'map', 'bản đồ', 'notification', 'thông báo',
     ];
 
     const hasPetKeywords = petSearchKeywords.some((keyword) => lowerMessage.includes(keyword));
-    const hasRescueKeywords = rescueHelpKeywords.some((keyword) => lowerMessage.includes(keyword));
     const hasKnowledgeKeywords = knowledgeKeywords.some((keyword) => lowerMessage.includes(keyword));
 
-    // Priority: pet_search > rescue_help > knowledge_query > general
-    // Changed to prioritize pet search over knowledge queries
+    // Priority: pet_search > knowledge_query > general
     if (hasPetKeywords) {
       return 'pet_search';
-    } else if (hasRescueKeywords) {
-      return 'rescue_help';
     } else if (hasKnowledgeKeywords) {
       return 'knowledge_query';
     } else {
@@ -299,48 +294,6 @@ Tránh: Quá hào hứng, ngôn ngữ trang trọng, giọng điệu bán hàng.
     } catch (error) {
       logger.error('Error fetching pets:', error);
       return [];
-    }
-  }
-
-  /**
-   * Handle rescue guidance queries with optional image
-   */
-  private async handleRescueGuidance(
-    message: string,
-    _history?: ChatMessage[]
-  ): Promise<string> {
-    try {
-      // Generate rescue guidance
-      const guidancePrompt = `
-Bạn là người hướng dẫn cứu hộ động vật chu đáo, đang giúp đỡ ai đó cần hỗ trợ.
-
-Tình huống: "${message}"
-
-Cung cấp hướng dẫn NGẮN GỌN, chu đáo bằng TIẾNG VIỆT (tối đa 180 từ):
-
-**Cần làm ngay:**
-- 2-3 bước rõ ràng, nhẹ nhàng
-- Bắt đầu với hành động quan trọng nhất
-
-**Giữ an toàn cho mọi người:**
-- Các mẹo an toàn chính (cho cả người và động vật)
-- Cách tiếp cận một cách bình tĩnh
-
-**Khi nào cần gọi bác sĩ thú y:**
-- Các dấu hiệu cần chăm sóc chuyên nghiệp
-
-Giọng điệu: Bình tĩnh, chu đáo, hỗ trợ (như giúp đỡ một người bạn).
-Tránh: Cảnh báo khẩn cấp, báo động, hướng dẫn trang trọng.
-Sử dụng: Ngôn ngữ đơn giản, cụm từ trấn an, mẹo thực tế.
-
-Nếu nghiêm trọng: Nhẹ nhàng đề xuất chăm sóc thú y mà không gây lo lắng.
-Kết thúc bằng: "Bạn đang làm đúng khi giúp đỡ. Cho mình biết nếu bạn cần thêm hướng dẫn nhé."
-`;
-
-      const result = await geminiModel.generateContent(guidancePrompt);
-      return result.response.text();
-    } catch (error) {
-      return this.handleGeminiError(error, 'rescue guidance handler');
     }
   }
 
